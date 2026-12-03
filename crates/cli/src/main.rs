@@ -470,7 +470,13 @@ fn fetch_timeout() -> Duration {
 }
 
 fn http_agent() -> ureq::Agent {
+    let tls_config = ureq::tls::TlsConfig::builder()
+        .unversioned_rustls_crypto_provider(std::sync::Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .build();
     let config = ureq::Agent::config_builder()
+        .tls_config(tls_config)
         .timeout_global(Some(fetch_timeout()))
         .max_redirects(0)
         .build();
@@ -2707,5 +2713,23 @@ mod extraction_security_tests {
         target.parent.remove_file_or_symlink(&target.file_name).unwrap();
         assert!(!parked_dir.join("source.ts").exists());
         assert_eq!(fs::read_dir(outside_dir).unwrap().count(), 0);
+    }
+}
+
+#[cfg(test)]
+mod tls_config_tests {
+    use super::*;
+
+    #[test]
+    fn http_agent_prefers_hybrid_post_quantum_key_exchange() {
+        let agent = http_agent();
+        let provider = agent
+            .config()
+            .tls_config()
+            .unversioned_rustls_crypto_provider()
+            .as_ref()
+            .expect("http_agent must configure an explicit rustls crypto provider");
+        let first_kx = provider.kx_groups.first().map(|group| group.name());
+        assert_eq!(first_kx, Some(rustls::NamedGroup::X25519MLKEM768));
     }
 }
