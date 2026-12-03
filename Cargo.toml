@@ -36,7 +36,8 @@ cap-fs-ext = "4.0.2"
 cap-std = "4.0.2"
 rustc-hash = "2"
 memchr = "2"
-ureq = "3"
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std", "tls12"] }
+ureq = { version = "3", default-features = false, features = ["gzip", "rustls-no-provider", "rustls-webpki-roots"] }
 url = "2"
 
 [workspace.lints.clippy]
