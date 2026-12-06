@@ -41,9 +41,9 @@
     "coverage:rust:html": "cargo llvm-cov --html"
   },
   "devDependencies": {
-    "fallow": "3.43.0",
-    "oxfmt": "0.75.0",
-    "oxlint": "1.90.0"
+    "fallow": "3.51.0",
+    "oxfmt": "0.80.0",
+    "oxlint": "1.95.0"
   },
   "packageManager": "pnpm@10.33.0"
 }
