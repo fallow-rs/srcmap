@@ -179,7 +179,10 @@ describe("SourceMapConsumer.eachMapping", () => {
 
     const first = mappings[0];
     assert.equal(first.generatedLine, 1);
+    assert.equal(first.generatedColumn, 0);
     assert.equal(first.source, "input.js");
+    assert.equal(first.originalLine, 1);
+    assert.equal(first.originalColumn, 0);
     assert.equal(first.name, "foo");
     assert.equal(first.lastGeneratedColumn, null);
     consumer.destroy();
@@ -382,47 +385,6 @@ describe("multi-source consumer", () => {
 });
 
 describe("API compatibility with source-map v0.6", () => {
-  it("exports all expected classes and constants", () => {
-    assert.equal(typeof SourceMapConsumer, "function");
-    assert.equal(typeof SourceMapGenerator, "function");
-    assert.equal(typeof GREATEST_LOWER_BOUND, "number");
-    assert.equal(typeof LEAST_UPPER_BOUND, "number");
-  });
-
-  it("SourceMapConsumer has expected methods", () => {
-    const consumer = new SourceMapConsumer(SIMPLE_MAP);
-    assert.equal(typeof consumer.originalPositionFor, "function");
-    assert.equal(typeof consumer.generatedPositionFor, "function");
-    assert.equal(typeof consumer.eachMapping, "function");
-    assert.equal(typeof consumer.sourceContentFor, "function");
-    assert.equal(typeof consumer.destroy, "function");
-    consumer.destroy();
-  });
-
-  it("SourceMapGenerator has expected methods", () => {
-    const gen = new SourceMapGenerator();
-    assert.equal(typeof gen.addMapping, "function");
-    assert.equal(typeof gen.setSourceContent, "function");
-    assert.equal(typeof gen.toJSON, "function");
-    assert.equal(typeof gen.toString, "function");
-    assert.equal(typeof gen.applySourceMap, "function");
-    gen.destroy();
-  });
-
-  it("eachMapping result has all expected fields", () => {
-    const consumer = new SourceMapConsumer(SIMPLE_MAP);
-    consumer.eachMapping((m) => {
-      assert.ok("generatedLine" in m);
-      assert.ok("generatedColumn" in m);
-      assert.ok("source" in m);
-      assert.ok("originalLine" in m);
-      assert.ok("originalColumn" in m);
-      assert.ok("name" in m);
-      assert.ok("lastGeneratedColumn" in m);
-    });
-    consumer.destroy();
-  });
-
   it("applySourceMap throws when both sourceFile and consumer.file are missing", () => {
     const gen = new SourceMapGenerator();
     const consumer = new SourceMapConsumer({
@@ -431,7 +393,10 @@ describe("API compatibility with source-map v0.6", () => {
       names: [],
       mappings: "AAAA",
     });
-    assert.throws(() => gen.applySourceMap(consumer, null));
+    assert.throws(
+      () => gen.applySourceMap(consumer, null),
+      /SourceMapGenerator\.prototype\.applySourceMap requires either an explicit source file/,
+    );
     consumer.destroy();
     gen.destroy();
   });

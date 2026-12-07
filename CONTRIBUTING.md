@@ -137,7 +137,7 @@ before `hk install`: `git config --unset core.hooksPath`.
 
 - **Formatting:** `cargo fmt` is enforced by CI. Run it before committing.
 - **Linting:** `cargo clippy` must pass without warnings.
-- **Tests:** Add or update tests for any changed behavior. All crates should maintain good test coverage.
+- **Tests:** Separate fix proof from permanent CI tests. Record fix proof in the pull request test plan (a repro command, fixture run, or before/after output). Commit a permanent test only when it clears the keep bar in [AGENTS.md](AGENTS.md#testing-policy). `Tests kept: none` is valid for a narrow fix when existing tests protect the surrounding behavior. Never lower coverage or disable lint, Clippy, or type checks.
 - **Documentation:** Public APIs should have doc comments. Use `cargo doc --open` to preview.
 
 ## Commit conventions
@@ -158,7 +158,7 @@ Example: `feat: add name resolution to scopes decoder`
 
 1. Fork the repo and create a branch from `main`.
 2. Make your changes, ensuring `corepack pnpm run check` and `corepack pnpm test` both pass.
-3. Write a clear PR description. The repo has a [PR template](.github/PULL_REQUEST_TEMPLATE.md) to guide you.
+3. Write a clear PR description using the [PR template](.github/PULL_REQUEST_TEMPLATE.md). Record fix proof in the test plan, and state `Tests kept: none` when a narrow fix does not clear the permanent-test keep bar.
 4. For performance-sensitive changes, include benchmark results.
 5. Keep PRs focused. Prefer smaller, reviewable changes over large ones.
 

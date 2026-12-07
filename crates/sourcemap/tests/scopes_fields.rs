@@ -129,7 +129,7 @@ fn a_json_escape_in_a_scopes_string_is_read() {
 #[test]
 fn a_json_escape_in_a_scopes_string_of_the_older_layout_is_read() {
     let plain = map_with(r#""scopes":"BAAA,CCA""#).unwrap();
-    let escaped = map_with(r#""scopes":"BAAA,CCA""#).unwrap();
+    let escaped = map_with(&format!(r#""scopes":"{}""#, with_json_escape("BAAA,CCA"))).unwrap();
     assert!(plain.scopes.is_some());
     assert_eq!(plain.scopes, escaped.scopes);
 }
