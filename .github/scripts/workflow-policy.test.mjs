@@ -581,3 +581,309 @@ describe("WASM package coverage", () => {
     );
   });
 });
+
+const stripShellComments = (script) => {
+  let out = "";
+  let quote = null;
+  for (let i = 0; i < script.length; i += 1) {
+    const ch = script[i];
+    if (quote) {
+      out += ch;
+      if (ch === "\\" && quote === '"' && i + 1 < script.length) {
+        i += 1;
+        out += script[i];
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      out += ch;
+      continue;
+    }
+    if (ch === "#" && (i === 0 || /\s/.test(script[i - 1]))) {
+      while (i < script.length && script[i] !== "\n") i += 1;
+      if (i < script.length) out += "\n";
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+};
+
+const splitShellCommands = (script) => {
+  const joined = stripShellComments(script).replace(/\\\r?\n/g, " ");
+  const commands = [];
+  let current = "";
+  let quote = null;
+  for (let i = 0; i < joined.length; i += 1) {
+    const ch = joined[i];
+    if (quote) {
+      current += ch;
+      if (ch === "\\" && quote === '"' && i + 1 < joined.length) {
+        i += 1;
+        current += joined[i];
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === "\n" || ch === ";" || ch === "|") {
+      if (ch === "|" && joined[i + 1] === "|") i += 1;
+      if (current.trim()) commands.push(current.trim());
+      current = "";
+      continue;
+    }
+    if (ch === "&" && joined[i + 1] === "&") {
+      if (current.trim()) commands.push(current.trim());
+      current = "";
+      i += 1;
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim()) commands.push(current.trim());
+  return commands;
+};
+
+const extractWorkflowRunScripts = (workflow) => {
+  const scripts = [];
+  const lines = workflow.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const match = lines[i].match(/^(\s*(?:-\s+)?)run:\s*(.*)$/);
+    if (!match) continue;
+    const baseIndent = match[1].length;
+    const rest = match[2].trim();
+    if (/^[|>][+-]?$/.test(rest)) {
+      const block = [];
+      let blockIndent = null;
+      while (i + 1 < lines.length) {
+        const next = lines[i + 1];
+        if (!next.trim()) {
+          block.push("");
+          i += 1;
+          continue;
+        }
+        const indent = next.match(/^\s*/)[0].length;
+        if (indent <= baseIndent) break;
+        if (blockIndent === null) blockIndent = indent;
+        block.push(next.slice(Math.min(blockIndent, indent)));
+        i += 1;
+      }
+      scripts.push(block.join("\n"));
+    } else if (rest) {
+      scripts.push(rest);
+    }
+  }
+  return scripts;
+};
+
+const stripLeadingEnvAssignments = (command) => {
+  const tokens = command.trim().split(/\s+/);
+  let i = 0;
+  while (i < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i])) i += 1;
+  return tokens.slice(i);
+};
+
+const parseCargoTestTargets = (workflow) => {
+  const targets = [];
+  for (const script of extractWorkflowRunScripts(workflow)) {
+    for (const command of splitShellCommands(script)) {
+      const tokens = stripLeadingEnvAssignments(command);
+      if (tokens[0] !== "cargo") continue;
+      let subIndex = 1;
+      if (tokens[subIndex]?.startsWith("+")) subIndex += 1;
+      if (tokens[subIndex] !== "test") continue;
+
+      let pkg = null;
+      const integrationTests = [];
+      let hasExact = false;
+      for (let i = subIndex + 1; i < tokens.length; i += 1) {
+        const tok = tokens[i];
+        if (tok === "-p" || tok === "--package") {
+          pkg = tokens[i + 1] ?? null;
+          i += 1;
+        } else if (tok.startsWith("--package=")) {
+          pkg = tok.slice("--package=".length) || null;
+        } else if (tok === "--test") {
+          if (tokens[i + 1]) integrationTests.push(tokens[i + 1]);
+          i += 1;
+        } else if (tok.startsWith("--test=")) {
+          const name = tok.slice("--test=".length);
+          if (name) integrationTests.push(name);
+        } else if (tok === "--exact" || tok.startsWith("--exact=")) {
+          hasExact = true;
+        }
+      }
+
+      for (const name of integrationTests) {
+        targets.push({ kind: "integration", pkg, name });
+      }
+      if (hasExact) {
+        targets.push({ kind: "exact", pkg, name: command });
+      }
+    }
+  }
+  return targets;
+};
+
+const parseNodeTestFilesFromScript = (script) => {
+  const files = [];
+  for (const command of splitShellCommands(script)) {
+    const tokens = stripLeadingEnvAssignments(command);
+    if (tokens[0] !== "node") continue;
+    let sawTestFlag = false;
+    for (let i = 1; i < tokens.length; i += 1) {
+      const tok = tokens[i];
+      if (tok === "--test") {
+        sawTestFlag = true;
+        continue;
+      }
+      if (!sawTestFlag || tok.startsWith("-")) continue;
+      if (/\.(?:mjs|cjs|js)$/.test(tok)) files.push(tok);
+    }
+  }
+  return files;
+};
+
+const parseWorkflowNodeTestFiles = (workflow) => {
+  const files = [];
+  for (const script of extractWorkflowRunScripts(workflow)) {
+    files.push(...parseNodeTestFilesFromScript(script));
+  }
+  return files;
+};
+
+const workspaceCrateDirs = async () => {
+  const map = new Map();
+  for (const parent of ["crates", "packages"]) {
+    const parentUrl = new URL(`${parent}/`, ROOT_URL);
+    for (const entry of await readdir(parentUrl, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const manifestUrl = new URL(`${entry.name}/Cargo.toml`, parentUrl);
+      try {
+        const manifest = await readFile(manifestUrl, "utf8");
+        const name = manifest.match(/^name\s*=\s*"([^"]+)"/m)?.[1];
+        if (name) map.set(name, `${parent}/${entry.name}`);
+      } catch {
+        // Packages without a Cargo.toml are pure JS wrappers.
+      }
+    }
+  }
+  return map;
+};
+
+describe("Workflow test targets", () => {
+  it("resolves every explicit Rust integration target and forbids unverified --exact filters", async () => {
+    const crates = await workspaceCrateDirs();
+    let checked = 0;
+
+    for (const entry of await workflowFiles()) {
+      const workflow = await readFile(new URL(entry.name, WORKFLOWS_URL), "utf8");
+      for (const target of parseCargoTestTargets(workflow)) {
+        assert.notEqual(
+          target.kind,
+          "exact",
+          `${entry.name}: unverified --exact filter (${target.name}); use --test <target> or add a --list check`,
+        );
+        assert.ok(target.pkg, `${entry.name}: cargo test target ${target.name} needs -p <crate>`);
+        const crateDir = crates.get(target.pkg);
+        assert.ok(crateDir, `${entry.name}: unknown workspace crate ${target.pkg}`);
+        const singleFile = new URL(`${crateDir}/tests/${target.name}.rs`, ROOT_URL);
+        const dirMain = new URL(`${crateDir}/tests/${target.name}/main.rs`, ROOT_URL);
+        let exists = false;
+        for (const candidate of [singleFile, dirMain]) {
+          try {
+            await access(candidate);
+            exists = true;
+          } catch {
+            // Try the next layout.
+          }
+        }
+        assert.ok(
+          exists,
+          `${entry.name}: missing integration test ${crateDir}/tests/${target.name}.rs`,
+        );
+        checked += 1;
+      }
+    }
+
+    assert.ok(checked > 0, "expected at least one explicit Rust test target in workflows");
+    assert.deepEqual(
+      parseCargoTestTargets(
+        [
+          "      - run: |",
+          "          cargo test --package=srcmap-sourcemap \\",
+          "            --test conformance",
+          "      - run: echo disabled # cargo test -p srcmap-sourcemap --test ghost",
+          "      - run: cargo test -p srcmap-cli --test cli typo::validate_valid_json -- --exact",
+        ].join("\n"),
+      ),
+      [
+        { kind: "integration", pkg: "srcmap-sourcemap", name: "conformance" },
+        { kind: "integration", pkg: "srcmap-cli", name: "cli" },
+        {
+          kind: "exact",
+          pkg: "srcmap-cli",
+          name: "cargo test -p srcmap-cli --test cli typo::validate_valid_json -- --exact",
+        },
+      ],
+    );
+  });
+
+  it("keeps every workflow and package.json node --test path valid and wired", async () => {
+    const packageJson = JSON.parse(await readFile(PACKAGE_JSON_URL, "utf8"));
+    const workflowNodeTargets = new Set();
+
+    for (const entry of await workflowFiles()) {
+      const workflow = await readFile(new URL(entry.name, WORKFLOWS_URL), "utf8");
+      for (const file of parseWorkflowNodeTestFiles(workflow)) {
+        await access(new URL(file, ROOT_URL));
+        workflowNodeTargets.add(file);
+      }
+    }
+
+    assert.deepEqual(
+      parseWorkflowNodeTestFiles(
+        "      - run: echo disabled # node --test scripts/check-comment-quality.test.mjs\n",
+      ),
+      [],
+    );
+
+    const testJsFiles = parseNodeTestFilesFromScript(packageJson.scripts["test:js"]);
+    const coverageJsFiles = parseNodeTestFilesFromScript(packageJson.scripts["coverage:js"]);
+    assert.ok(testJsFiles.length > 0, "expected node --test targets in test:js");
+    assert.ok(coverageJsFiles.length > 0, "expected node --test targets in coverage:js");
+
+    for (const file of [...testJsFiles, ...coverageJsFiles]) {
+      await access(new URL(file, ROOT_URL));
+    }
+
+    const githubScripts = await readdir(new URL(".github/scripts/", ROOT_URL), {
+      withFileTypes: true,
+    });
+    for (const entry of githubScripts) {
+      if (entry.isFile() && entry.name.endsWith(".test.mjs")) {
+        const rel = `.github/scripts/${entry.name}`;
+        assert.ok(testJsFiles.includes(rel), `${rel} must be wired into package.json test:js`);
+      }
+    }
+
+    const rootScripts = await readdir(new URL("scripts/", ROOT_URL), { withFileTypes: true });
+    for (const entry of rootScripts) {
+      if (entry.isFile() && entry.name.endsWith(".test.mjs")) {
+        const rel = `scripts/${entry.name}`;
+        assert.ok(
+          testJsFiles.includes(rel) || workflowNodeTargets.has(rel),
+          `${rel} must be wired into CI or package.json test:js`,
+        );
+      }
+    }
+  });
+});

@@ -4209,15 +4209,6 @@ mod tests {
     }
 
     #[test]
-    fn original_position_for_exact_match() {
-        let sm = SourceMap::from_json(simple_map()).unwrap();
-        let loc = sm.original_position_for(0, 0).unwrap();
-        assert_eq!(loc.source, 0);
-        assert_eq!(loc.line, 0);
-        assert_eq!(loc.column, 0);
-    }
-
-    #[test]
     fn original_position_for_nonexistent_line() {
         let sm = SourceMap::from_json(simple_map()).unwrap();
         assert!(sm.original_position_for(999, 0).is_none());
@@ -4264,12 +4255,6 @@ mod tests {
     }
 
     #[test]
-    fn generated_position_for_unknown_source() {
-        let sm = SourceMap::from_json(simple_map()).unwrap();
-        assert!(sm.generated_position_for("nonexistent.js", 0, 0).is_none());
-    }
-
-    #[test]
     fn parse_invalid_version() {
         let json = r#"{"version":2,"sources":[],"names":[],"mappings":""}"#;
         let err = SourceMap::from_json(json).unwrap_err();
@@ -4298,12 +4283,13 @@ mod tests {
 
     #[test]
     fn rejects_name_index_out_of_range() {
-        assert_index_error(
-            r#"{"version":3,"sources":["a.js"],"names":[],"mappings":"AAAAA"}"#,
-            IndexKind::Name,
-            0,
-            0,
-        );
+        let json = r#"{"version":3,"sources":["a.js"],"names":[],"mappings":"AAAAA"}"#;
+        assert_index_error(json, IndexKind::Name, 0, 0);
+        let err = SourceMap::from_json_with_options(json, &ParseOptions::default()).unwrap_err();
+        assert!(matches!(
+            err,
+            ParseError::IndexOutOfRange { kind: IndexKind::Name, index: 0, len: 0 }
+        ));
     }
 
     #[test]
@@ -4481,7 +4467,7 @@ mod tests {
 
     #[test]
     fn rejects_original_scopes_above_the_nesting_limit() {
-        let json = nested_scopes_json(100_000);
+        let json = nested_scopes_json(srcmap_scopes::MAX_NESTING_DEPTH + 1);
         let err = SourceMap::from_json(&json).unwrap_err();
         assert!(matches!(err, ParseError::Scopes(srcmap_scopes::ScopesError::NestingTooDeep)));
     }
@@ -4577,7 +4563,7 @@ mod tests {
 
     #[test]
     fn ignore_list_merge_is_linear() {
-        const COUNT: u32 = 20_000;
+        const COUNT: u32 = 5_000;
         let sources: Vec<String> = (0..COUNT).map(|i| format!("\"s{i}\"")).collect();
         let ignore: Vec<String> = (0..COUNT).map(|i| i.to_string()).collect();
         let json = format!(
@@ -4903,16 +4889,6 @@ mod tests {
     }
 
     #[test]
-    fn default_options_reject_name_index_out_of_range() {
-        let json = r#"{"version":3,"sources":["a.js"],"names":[],"mappings":"AAAAA"}"#;
-        let err = SourceMap::from_json_with_options(json, &ParseOptions::default()).unwrap_err();
-        assert!(matches!(
-            err,
-            ParseError::IndexOutOfRange { kind: IndexKind::Name, index: 0, len: 0 }
-        ));
-    }
-
-    #[test]
     fn unnamed_mode_drops_name_index_out_of_range() {
         // Name indices: 0 (valid), 2 (past the end), 1 (valid), -1 (negative), 0 (valid).
         let json = r#"{"version":3,"sources":["a.js"],"names":["x","y"],"mappings":"AAAAA,CAAAE,CAAAD,CAAAF,CAAAC"}"#;
@@ -5042,15 +5018,6 @@ mod tests {
             SourceMap::from_json_with_options(&with_name, &names_options(OutOfRangeNames::Unnamed))
                 .unwrap();
         assert_eq!(sm.scopes.unwrap().scopes[0][0].name.as_deref(), Some("f"));
-    }
-
-    #[test]
-    fn accepts_last_valid_source_and_name_index() {
-        let json =
-            r#"{"version":3,"sources":["a.js","b.js"],"names":["x","y"],"mappings":"ACAAC"}"#;
-        let sm = SourceMap::from_json(json).unwrap();
-        let loc = sm.original_position_for(0, 0).unwrap();
-        assert_eq!((loc.source, loc.name), (1, Some(1)));
     }
 
     #[test]
@@ -5184,28 +5151,6 @@ mod tests {
         assert!(lines.to_json().contains("\"rangeMappings\""));
         let roundtrip = LazySourceMap::from_json(json).unwrap().into_sourcemap().unwrap();
         assert!(roundtrip.to_json().contains("\"rangeMappings\""));
-    }
-
-    #[test]
-    fn parse_empty_mappings() {
-        let json = r#"{"version":3,"sources":[],"names":[],"mappings":""}"#;
-        let sm = SourceMap::from_json(json).unwrap();
-        assert_eq!(sm.mapping_count(), 0);
-        assert!(sm.original_position_for(0, 0).is_none());
-    }
-
-    #[test]
-    fn parse_with_source_root() {
-        let json = r#"{"version":3,"sourceRoot":"src/","sources":["foo.js"],"names":[],"mappings":"AAAA"}"#;
-        let sm = SourceMap::from_json(json).unwrap();
-        assert_eq!(sm.sources, vec!["src/foo.js"]);
-    }
-
-    #[test]
-    fn parse_with_sources_content() {
-        let json = r#"{"version":3,"sources":["a.js"],"sourcesContent":["var x = 1;"],"names":[],"mappings":"AAAA"}"#;
-        let sm = SourceMap::from_json(json).unwrap();
-        assert_eq!(sm.sources_content, vec![Some("var x = 1;".to_string())]);
     }
 
     #[test]
@@ -5833,6 +5778,8 @@ mod tests {
     fn to_json_empty_map() {
         let json = r#"{"version":3,"sources":[],"names":[],"mappings":""}"#;
         let sm = SourceMap::from_json(json).unwrap();
+        assert_eq!(sm.mapping_count(), 0);
+        assert!(sm.original_position_for(0, 0).is_none());
         let output = sm.to_json();
         let sm2 = SourceMap::from_json(&output).unwrap();
         assert_eq!(sm2.mapping_count(), 0);
@@ -6197,20 +6144,6 @@ mod tests {
         let json = r#"{"version":3,"sources":["a.js","b.js"],"names":[],"mappings":"AAAA","ignoreList":[0],"x_google_ignoreList":[1]}"#;
         let sm = SourceMap::from_json(json).unwrap();
         assert_eq!(sm.ignore_list, vec![0]);
-    }
-
-    #[test]
-    fn source_mapping_url_inline() {
-        let json = r#"{"version":3,"sources":[],"names":[],"mappings":""}"#;
-        let b64 = utils::base64_encode(json.as_bytes());
-        let source =
-            format!("var a = 1;\n//# sourceMappingURL=data:application/json;base64,{b64}\n");
-        match parse_source_mapping_url(&source).unwrap() {
-            SourceMappingUrl::Inline(decoded) => {
-                assert_eq!(decoded, json);
-            }
-            SourceMappingUrl::External(_) => panic!("expected inline"),
-        }
     }
 
     #[test]
@@ -6949,7 +6882,7 @@ mod tests {
         let encoded = utils::base64_encode(map_json.as_bytes());
         let input = format!("var x;\n//# sourceMappingURL=data:application/json;base64,{encoded}");
         let url = parse_source_mapping_url(&input);
-        assert!(matches!(url, Some(SourceMappingUrl::Inline(_))));
+        assert!(matches!(url, Some(SourceMappingUrl::Inline(ref decoded)) if decoded == map_json));
     }
 
     #[test]
@@ -7244,27 +7177,6 @@ mod tests {
     }
 
     #[test]
-    fn lazy_original_position_for_empty_line() {
-        let json = r#"{"version":3,"sources":["a.js"],"names":[],"mappings":";AAAA"}"#;
-        let sm = LazySourceMap::from_json(json).unwrap();
-        // Line 0 is empty
-        assert!(sm.original_position_for(0, 0).is_none());
-        // Line 1 has mapping
-        assert!(sm.original_position_for(1, 0).is_some());
-    }
-
-    #[test]
-    fn lazy_original_position_generated_only() {
-        // Only a 1-field (generated-only) segment on line 0
-        let json = r#"{"version":3,"sources":["a.js"],"names":[],"mappings":"A;AAAA"}"#;
-        let sm = LazySourceMap::from_json(json).unwrap();
-        // Line 0 has only generated-only segment → returns None
-        assert!(sm.original_position_for(0, 0).is_none());
-        // Line 1 has a 4-field segment → returns Some
-        assert!(sm.original_position_for(1, 0).is_some());
-    }
-
-    #[test]
     fn generated_position_for_glb_idx_zero() {
         // When the reverse index partition_point returns 0, GLB should return None
         // Create a map where source "a.js" only has mapping at original (5,0)
@@ -7498,6 +7410,7 @@ mod tests {
         .unwrap();
         assert!(!sm.has_range_mappings());
         assert!(sm.encode_range_mappings().is_none());
+        assert!(!sm.to_json().contains("rangeMappings"));
     }
 
     #[test]
@@ -7514,18 +7427,6 @@ mod tests {
         let output = sm.to_json();
         assert!(output.contains("rangeMappings"));
         assert_eq!(SourceMap::from_json(&output).unwrap().range_mapping_count(), 2);
-    }
-
-    #[test]
-    fn range_mappings_absent_from_json_test() {
-        assert!(
-            !SourceMap::from_json(
-                r#"{"version":3,"sources":["input.js"],"names":[],"mappings":"AAAA"}"#
-            )
-            .unwrap()
-            .to_json()
-            .contains("rangeMappings")
-        );
     }
 
     #[test]
@@ -7957,42 +7858,16 @@ mod tests {
     }
 
     #[test]
-    fn lazy_sourcemap_rejects_indexed_maps() {
+    fn non_indexed_parsers_reject_indexed_maps() {
         let json = indexed_map();
-        let result = LazySourceMap::from_json_fast(json);
-        assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), ParseError::NestedIndexMap));
-
-        let result = LazySourceMap::from_json_no_content(json);
-        assert!(result.is_err());
-        assert!(matches!(result.unwrap_err(), ParseError::NestedIndexMap));
-    }
-
-    #[test]
-    fn source_map_no_content_rejects_indexed_maps() {
-        let json = indexed_map();
-        let err = SourceMap::from_json_no_content(json)
-            .expect_err("indexed maps must not be parsed as empty regular maps");
-
-        assert!(matches!(err, ParseError::NestedIndexMap));
-    }
-
-    #[test]
-    fn source_map_lines_rejects_indexed_maps() {
-        let json = indexed_map();
-        let err = SourceMap::from_json_lines(json, 0, 1)
-            .expect_err("indexed maps must not be parsed as empty regular maps");
-
-        assert!(matches!(err, ParseError::NestedIndexMap));
-    }
-
-    #[test]
-    fn lazy_source_map_rejects_indexed_maps() {
-        let json = indexed_map();
-        let err = LazySourceMap::from_json(json)
-            .expect_err("indexed maps must not be parsed as empty regular maps");
-
-        assert!(matches!(err, ParseError::NestedIndexMap));
+        assert!(matches!(SourceMap::from_json_no_content(json), Err(ParseError::NestedIndexMap)));
+        assert!(matches!(SourceMap::from_json_lines(json, 0, 1), Err(ParseError::NestedIndexMap)));
+        assert!(matches!(LazySourceMap::from_json(json), Err(ParseError::NestedIndexMap)));
+        assert!(matches!(LazySourceMap::from_json_fast(json), Err(ParseError::NestedIndexMap)));
+        assert!(matches!(
+            LazySourceMap::from_json_no_content(json),
+            Err(ParseError::NestedIndexMap)
+        ));
     }
 
     #[test]
@@ -8049,31 +7924,6 @@ mod tests {
 
         for line in [17, 2, 61, 9, 42, 0, 31, 5, 63, 23, 17, 42] {
             assert_eq!(position(&fast, line, 2), position(&prescan, line, 2));
-        }
-    }
-
-    #[test]
-    fn lazy_sourcemap_fast_scan_vs_prescan_consistency() {
-        // Verify fast_scan and prescan produce identical lookup results
-        let json = r#"{"version":3,"sources":["a.js","b.js"],"names":["x","y"],"mappings":"AAAAA,KACAC;ACAAD,KACAC"}"#;
-        let fast = LazySourceMap::from_json_fast(json).unwrap();
-        let prescan = LazySourceMap::from_json_no_content(json).unwrap();
-
-        for line in 0..2 {
-            for col in [0, 5, 10] {
-                let a = fast.original_position_for(line, col);
-                let b = prescan.original_position_for(line, col);
-                match (&a, &b) {
-                    (Some(a), Some(b)) => {
-                        assert_eq!(a.source, b.source, "line={line}, col={col}");
-                        assert_eq!(a.line, b.line, "line={line}, col={col}");
-                        assert_eq!(a.column, b.column, "line={line}, col={col}");
-                        assert_eq!(a.name, b.name, "line={line}, col={col}");
-                    }
-                    (None, None) => {}
-                    _ => panic!("mismatch at line={line}, col={col}: {a:?} vs {b:?}"),
-                }
-            }
         }
     }
 

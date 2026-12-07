@@ -1743,15 +1743,19 @@ mod tests {
     }
 
     #[test]
-    fn json_escaping() {
+    fn json_escaping_roundtrip() {
         let mut builder = SourceMapGenerator::new(None);
         let src = builder.add_source("path/with\"quotes.js");
-        builder.set_source_content(src, "line1\nline2\ttab".to_string());
-        builder.add_mapping(0, 0, src, 0, 0);
+        let name = builder.add_name("func\"with\\special");
+        builder.set_source_content(src, "line1\nline2\r\ttab\\\"\x01end".to_string());
+        builder.add_named_mapping(0, 0, src, 0, 0, name);
 
         let json = builder.to_json();
-        // Should be valid JSON
         let _: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let sm = srcmap_sourcemap::SourceMap::from_json(&json).unwrap();
+        assert_eq!(sm.sources[0], "path/with\"quotes.js");
+        assert_eq!(sm.names[0], "func\"with\\special");
+        assert_eq!(sm.sources_content, vec![Some("line1\nline2\r\ttab\\\"\x01end".to_string())]);
     }
 
     #[test]
@@ -2171,40 +2175,6 @@ mod tests {
         let sm = builder.to_decoded_map();
         // Sources should be prefixed with source_root
         assert_eq!(sm.sources, vec!["src/app.ts"]);
-    }
-
-    #[test]
-    fn json_escaping_special_chars() {
-        let mut builder = SourceMapGenerator::new(None);
-        let src = builder.add_source("a.js");
-        // Content with special chars: quotes, backslash, newline, carriage return, tab, control char
-        builder.set_source_content(src, "line1\nline2\r\ttab\\\"\x01end".to_string());
-        builder.add_mapping(0, 0, src, 0, 0);
-        let json = builder.to_json();
-        // Verify it's valid JSON by parsing
-        let sm = srcmap_sourcemap::SourceMap::from_json(&json).unwrap();
-        assert_eq!(sm.sources_content, vec![Some("line1\nline2\r\ttab\\\"\x01end".to_string())]);
-    }
-
-    #[test]
-    fn json_escaping_in_names() {
-        let mut builder = SourceMapGenerator::new(None);
-        let src = builder.add_source("a.js");
-        let name = builder.add_name("func\"with\\special");
-        builder.add_named_mapping(0, 0, src, 0, 0, name);
-        let json = builder.to_json();
-        let sm = srcmap_sourcemap::SourceMap::from_json(&json).unwrap();
-        assert_eq!(sm.names[0], "func\"with\\special");
-    }
-
-    #[test]
-    fn json_escaping_in_sources() {
-        let mut builder = SourceMapGenerator::new(None);
-        let src = builder.add_source("path/with\"quotes.js");
-        builder.add_mapping(0, 0, src, 0, 0);
-        let json = builder.to_json();
-        let sm = srcmap_sourcemap::SourceMap::from_json(&json).unwrap();
-        assert_eq!(sm.sources[0], "path/with\"quotes.js");
     }
 
     #[cfg(feature = "parallel")]

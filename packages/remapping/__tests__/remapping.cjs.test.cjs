@@ -28,19 +28,8 @@ const INNER_MAP = {
 };
 
 describe("CJS: remapping", () => {
-  it("default export is the remapping function", () => {
-    assert.equal(typeof remapping, "function");
-  });
-
-  it("named export: remapping", () => {
-    assert.equal(typeof remapping.remapping, "function");
-  });
-
-  it("named export: SourceMap", () => {
-    assert.equal(typeof SourceMap, "function");
-  });
-
   it("remaps single map through loader", () => {
+    assert.equal(remapping.remapping, remapping);
     const result = remapping(INTERMEDIATE_MAP, (source) => {
       if (source === "intermediate.js") return INNER_MAP;
       return null;
@@ -66,15 +55,9 @@ describe("CJS: remapping", () => {
     assert.deepEqual(result.sources, ["original.ts"]);
   });
 
-  it("passes through with no upstream", () => {
+  it("passes through with no upstream and supports toString and toJSON", () => {
     const result = remapping(ORIGINAL_MAP, () => null);
     assert.deepEqual(result.sources, ["original.ts"]);
-  });
-
-  it("result has toString and toJSON", () => {
-    const result = remapping(ORIGINAL_MAP, () => null);
-    assert.equal(typeof result.toString, "function");
-    assert.equal(typeof result.toJSON, "function");
 
     const json = result.toJSON();
     assert.equal(json.version, 3);

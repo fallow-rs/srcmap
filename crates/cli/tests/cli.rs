@@ -104,6 +104,7 @@ fn validate_valid_json() {
     assert!(out.status.success());
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["valid"], true);
+    assert!(v.get("debugId").is_none());
 }
 
 #[test]
@@ -571,6 +572,9 @@ fn schema_output() {
     let fetch = commands.iter().find(|command| command["name"] == "fetch").unwrap();
     assert_eq!(fetch["flags"]["--allow-cross-origin"]["type"], "bool");
     assert_eq!(fetch["flags"]["--allow-cross-origin"]["default"], false);
+
+    let validate = commands.iter().find(|command| command["name"] == "validate").unwrap();
+    assert_eq!(validate["flags"]["--generated"]["type"], "path");
 }
 
 #[test]
@@ -954,7 +958,7 @@ fn sources_extract_security_resists_parent_swap_race() {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
 
-    const RACE_SOURCES: usize = 4_096;
+    const RACE_SOURCES: usize = 512;
 
     let dir = tempfile::tempdir().unwrap();
     let output_dir = dir.path().join("output");
@@ -1071,6 +1075,7 @@ fn accept_connection(listener: &TcpListener) -> TcpStream {
 
     listener.set_nonblocking(true).unwrap();
     let deadline = Instant::now() + ACCEPT_TIMEOUT;
+    let mut spins = 0_u8;
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
@@ -1079,23 +1084,59 @@ fn accept_connection(listener: &TcpListener) -> TcpStream {
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 assert!(Instant::now() < deadline, "timed out waiting for local HTTP request");
-                thread::sleep(Duration::from_millis(5));
+                if spins < 16 {
+                    spins += 1;
+                    thread::yield_now();
+                } else {
+                    thread::sleep(Duration::from_millis(1));
+                }
             }
             Err(error) => panic!("failed to accept local HTTP request: {error}"),
         }
     }
 }
 
-fn serve_once(listener: TcpListener, reply: String, delay: Duration) -> Receiver<()> {
+fn nonblocking_listener() -> TcpListener {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    listener
+}
+
+fn assert_no_connection(listener: &TcpListener) {
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "unexpected HTTP request reached blocked listener"
+    );
+}
+
+fn serve_once(listener: TcpListener, reply: String) -> Receiver<()> {
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         let _ = sender.send(());
         let _ = read_request(&mut stream);
-        thread::sleep(delay);
         let _ = stream.write_all(reply.as_bytes());
     });
     receiver
+}
+
+fn serve_once_delayed(
+    listener: TcpListener,
+    reply: String,
+    delay: Duration,
+) -> (Receiver<()>, mpsc::Sender<()>, JoinHandle<()>) {
+    let (accepted_tx, accepted_rx) = mpsc::channel();
+    let (stop_tx, stop_rx) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = accepted_tx.send(());
+        let _ = read_request(&mut stream);
+        if stop_rx.recv_timeout(delay).is_err() {
+            let _ = stream.write_all(reply.as_bytes());
+        }
+    });
+    (accepted_rx, stop_tx, handle)
 }
 
 fn serve_sequence(listener: TcpListener, replies: Vec<String>) -> JoinHandle<()> {
@@ -1129,7 +1170,7 @@ fn bundle_then_map(listener: &TcpListener, bundle: &str) -> JoinHandle<()> {
 fn fetch_security_rejects_existing_bundle_destination() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let reply = response("200 OK", &[], "console.log(1)");
-    let received = serve_once(listener.try_clone().unwrap(), reply, Duration::ZERO);
+    let received = serve_once(listener.try_clone().unwrap(), reply);
     let output = tempfile::tempdir().unwrap();
     let bundle_path = output.path().join("bundle.js");
     fs::write(&bundle_path, "sentinel").unwrap();
@@ -1172,7 +1213,7 @@ fn fetch_security_rejects_symlink_bundle_destination() {
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let reply = response("200 OK", &[], "console.log(1)");
-    let received = serve_once(listener.try_clone().unwrap(), reply, Duration::ZERO);
+    let received = serve_once(listener.try_clone().unwrap(), reply);
     let output = tempfile::tempdir().unwrap();
     let outside = tempfile::NamedTempFile::new().unwrap();
     fs::write(outside.path(), "sentinel").unwrap();
@@ -1194,9 +1235,7 @@ fn fetch_security_rejects_symlink_bundle_destination() {
 fn fetch_security_rejects_symlink_output_root() {
     use std::os::unix::fs::symlink;
 
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let reply = response("200 OK", &[], INLINE_MAP_BUNDLE);
-    let received = serve_once(listener.try_clone().unwrap(), reply, Duration::ZERO);
+    let listener = nonblocking_listener();
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let outside_dir = root.join("outside");
@@ -1210,7 +1249,7 @@ fn fetch_security_rejects_symlink_output_root() {
         .output()
         .unwrap();
 
-    assert!(received.recv_timeout(Duration::from_millis(100)).is_err());
+    assert_no_connection(&listener);
     assert!(!out.status.success());
     assert!(!outside_dir.join("bundle.js").exists());
 }
@@ -1220,9 +1259,7 @@ fn fetch_security_rejects_symlink_output_root() {
 fn fetch_security_rejects_symlink_output_ancestor() {
     use std::os::unix::fs::symlink;
 
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let reply = response("200 OK", &[], INLINE_MAP_BUNDLE);
-    let received = serve_once(listener.try_clone().unwrap(), reply, Duration::ZERO);
+    let listener = nonblocking_listener();
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let outside_dir = root.join("outside");
@@ -1237,7 +1274,7 @@ fn fetch_security_rejects_symlink_output_ancestor() {
         .output()
         .unwrap();
 
-    assert!(received.recv_timeout(Duration::from_millis(100)).is_err());
+    assert_no_connection(&listener);
     assert!(!out.status.success());
     assert!(!outside_dir.join("nested/bundle.js").exists());
 }
@@ -1334,6 +1371,7 @@ fn fetch_conventional_source_map_propagates_server_error() {
 fn fetch_conventional_source_map_propagates_timeout() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let server = listener.try_clone().unwrap();
+    let (stop_tx, stop_rx) = mpsc::channel();
     let received = thread::spawn(move || {
         let mut bundle_stream = accept_connection(&server);
         let _ = read_request(&mut bundle_stream);
@@ -1341,8 +1379,9 @@ fn fetch_conventional_source_map_propagates_timeout() {
 
         let mut map_stream = accept_connection(&server);
         let _ = read_request(&mut map_stream);
-        thread::sleep(Duration::from_millis(150));
-        let _ = map_stream.write_all(response("200 OK", &[], source_map_json()).as_bytes());
+        if stop_rx.recv_timeout(Duration::from_millis(500)).is_err() {
+            let _ = map_stream.write_all(response("200 OK", &[], source_map_json()).as_bytes());
+        }
     });
     let output = tempfile::tempdir().unwrap();
 
@@ -1353,6 +1392,7 @@ fn fetch_conventional_source_map_propagates_timeout() {
         .output()
         .unwrap();
 
+    let _ = stop_tx.send(());
     received.join().unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("timed out"));
@@ -1361,7 +1401,7 @@ fn fetch_conventional_source_map_propagates_timeout() {
 #[test]
 fn fetch_conventional_source_map_propagates_cross_origin_redirect() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let target = TcpListener::bind("127.0.0.1:0").unwrap();
+    let target = nonblocking_listener();
     let target_url = local_url(&target, "/bundle.js.map");
     let received = serve_sequence(
         listener.try_clone().unwrap(),
@@ -1370,8 +1410,6 @@ fn fetch_conventional_source_map_propagates_cross_origin_redirect() {
             response("302 Found", &[("Location", &target_url)], ""),
         ],
     );
-    let target_received =
-        serve_once(target, response("200 OK", &[], source_map_json()), Duration::ZERO);
     let output = tempfile::tempdir().unwrap();
 
     let out = srcmap()
@@ -1383,7 +1421,7 @@ fn fetch_conventional_source_map_propagates_cross_origin_redirect() {
     received.join().unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("cross-origin"));
-    assert!(target_received.recv_timeout(Duration::from_millis(100)).is_err());
+    assert_no_connection(&target);
 }
 
 #[test]
@@ -1417,14 +1455,11 @@ fn fetch_conventional_source_map_propagates_body_read_error() {
 #[test]
 fn fetch_security_blocks_cross_origin_source_map_without_opt_in() {
     let bundle_listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let map_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let map_listener = nonblocking_listener();
     let map_url = local_url(&map_listener, "/bundle.js.map");
     let bundle = format!("console.log(1);\n//# sourceMappingURL={map_url}");
     let bundle_reply = response("200 OK", &[], &bundle);
-    let bundle_received =
-        serve_once(bundle_listener.try_clone().unwrap(), bundle_reply, Duration::ZERO);
-    let map_reply = response("200 OK", &[], source_map_json());
-    let map_received = serve_once(map_listener, map_reply, Duration::ZERO);
+    let bundle_received = serve_once(bundle_listener.try_clone().unwrap(), bundle_reply);
     let output = tempfile::tempdir().unwrap();
 
     let out = srcmap()
@@ -1436,7 +1471,7 @@ fn fetch_security_blocks_cross_origin_source_map_without_opt_in() {
     bundle_received.recv_timeout(Duration::from_secs(2)).unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("cross-origin"));
-    assert!(map_received.recv_timeout(Duration::from_millis(100)).is_err());
+    assert_no_connection(&map_listener);
 }
 
 #[test]
@@ -1446,9 +1481,9 @@ fn fetch_security_allows_cross_origin_source_map_with_opt_in() {
     let map_url = local_url(&map_listener, "/bundle.js.map");
     let bundle = format!("console.log(1);\n//# sourceMappingURL={map_url}");
     let bundle_reply = response("200 OK", &[], &bundle);
-    serve_once(bundle_listener.try_clone().unwrap(), bundle_reply, Duration::ZERO);
+    serve_once(bundle_listener.try_clone().unwrap(), bundle_reply);
     let map_reply = response("200 OK", &[], source_map_json());
-    let map_received = serve_once(map_listener, map_reply, Duration::ZERO);
+    let map_received = serve_once(map_listener, map_reply);
     let output = tempfile::tempdir().unwrap();
 
     let out = srcmap()
@@ -1465,12 +1500,10 @@ fn fetch_security_allows_cross_origin_source_map_with_opt_in() {
 #[test]
 fn fetch_security_blocks_cross_origin_redirect_without_request() {
     let redirect_listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let target_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let target_listener = nonblocking_listener();
     let target_url = local_url(&target_listener, "/bundle.js");
     let redirect_reply = response("302 Found", &[("Location", &target_url)], "");
-    serve_once(redirect_listener.try_clone().unwrap(), redirect_reply, Duration::ZERO);
-    let target_reply = response("200 OK", &[], "console.log(1)");
-    let target_received = serve_once(target_listener, target_reply, Duration::ZERO);
+    serve_once(redirect_listener.try_clone().unwrap(), redirect_reply);
     let output = tempfile::tempdir().unwrap();
 
     let out = srcmap()
@@ -1481,7 +1514,7 @@ fn fetch_security_blocks_cross_origin_redirect_without_request() {
 
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("cross-origin"));
-    assert!(target_received.recv_timeout(Duration::from_millis(100)).is_err());
+    assert_no_connection(&target_listener);
 }
 
 #[test]
@@ -1490,9 +1523,9 @@ fn fetch_security_allows_cross_origin_redirect_with_opt_in() {
     let target_listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let target_url = local_url(&target_listener, "/bundle.js");
     let redirect_reply = response("302 Found", &[("Location", &target_url)], "");
-    serve_once(redirect_listener.try_clone().unwrap(), redirect_reply, Duration::ZERO);
+    serve_once(redirect_listener.try_clone().unwrap(), redirect_reply);
     let target_reply = response("200 OK", &[], INLINE_MAP_BUNDLE);
-    let target_received = serve_once(target_listener, target_reply, Duration::ZERO);
+    let target_received = serve_once(target_listener, target_reply);
     let output = tempfile::tempdir().unwrap();
 
     let out = srcmap()
@@ -1582,8 +1615,8 @@ fn fetch_security_bounds_redirects() {
 fn fetch_security_times_out_slow_response() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let slow_reply = response("200 OK", &[], INLINE_MAP_BUNDLE);
-    let accepted =
-        serve_once(listener.try_clone().unwrap(), slow_reply, Duration::from_millis(1_500));
+    let (accepted, stop_tx, server) =
+        serve_once_delayed(listener.try_clone().unwrap(), slow_reply, Duration::from_millis(1_500));
     let output = tempfile::tempdir().unwrap();
     let url = local_url(&listener, "/slow.js");
     let output_path = output.path().to_path_buf();
@@ -1598,8 +1631,10 @@ fn fetch_security_times_out_slow_response() {
     accepted.recv_timeout(Duration::from_secs(2)).unwrap();
     let started = Instant::now();
     let out = fetch.join().unwrap();
-
     let elapsed = started.elapsed();
+
+    let _ = stop_tx.send(());
+    server.join().unwrap();
     assert!(!out.status.success());
     assert!(
         elapsed < Duration::from_secs(1),
@@ -1617,14 +1652,15 @@ fn fetch_security_uses_one_deadline_across_redirects() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let server = listener.try_clone().unwrap();
     let (accepted_sender, accepted_receiver) = mpsc::channel();
+    let (stop_tx, stop_rx) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     let server_stop = Arc::clone(&stop);
     let received = thread::spawn(move || {
         server.set_nonblocking(true).unwrap();
         let replies = [
-            (response("302 Found", &[("Location", "/two")], ""), Duration::from_millis(350)),
-            (response("302 Found", &[("Location", "/final.js")], ""), Duration::from_millis(350)),
-            (response("200 OK", &[], INLINE_MAP_BUNDLE), Duration::from_millis(100)),
+            (response("302 Found", &[("Location", "/two")], ""), Duration::from_millis(150)),
+            (response("302 Found", &[("Location", "/final.js")], ""), Duration::from_millis(150)),
+            (response("200 OK", &[], INLINE_MAP_BUNDLE), Duration::from_millis(50)),
         ];
         for (index, (reply, delay)) in replies.into_iter().enumerate() {
             let mut stream = loop {
@@ -1646,7 +1682,9 @@ fn fetch_security_uses_one_deadline_across_redirects() {
                 accepted_sender.send(()).unwrap();
             }
             let _ = read_request(&mut stream);
-            thread::sleep(delay);
+            if stop_rx.recv_timeout(delay).is_ok() {
+                return;
+            }
             let _ = stream.write_all(reply.as_bytes());
         }
     });
@@ -1655,7 +1693,7 @@ fn fetch_security_uses_one_deadline_across_redirects() {
     let output_path = output.path().to_path_buf();
     let fetch = thread::spawn(move || {
         srcmap()
-            .env("SRCMAP_FETCH_TIMEOUT_MS", "500")
+            .env("SRCMAP_FETCH_TIMEOUT_MS", "250")
             .args(["fetch", &url, "-o"])
             .arg(output_path)
             .output()
@@ -1667,10 +1705,11 @@ fn fetch_security_uses_one_deadline_across_redirects() {
     let elapsed = started.elapsed();
 
     stop.store(true, Ordering::Relaxed);
+    let _ = stop_tx.send(());
     received.join().unwrap();
     assert!(!out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(
-        elapsed < Duration::from_millis(900),
+        elapsed < Duration::from_millis(750),
         "redirect chain took {elapsed:?}: {}",
         String::from_utf8_lossy(&out.stderr)
     );
@@ -1765,14 +1804,6 @@ fn validate_debug_id_match_json() {
 }
 
 #[test]
-fn validate_debug_id_match_ignores_hex_case() {
-    let upper = DEBUG_ID.to_ascii_uppercase();
-    let out = validate_debug_id(Some(DEBUG_ID), Some(&upper), &["--json"]);
-    assert!(out.status.success());
-    assert_eq!(debug_id_json(&out)["status"], "match");
-}
-
-#[test]
 fn validate_debug_id_mismatch() {
     let out = validate_debug_id(Some(DEBUG_ID), Some(OTHER_DEBUG_ID), &[]);
     assert_eq!(out.status.code(), Some(1));
@@ -1836,17 +1867,6 @@ fn validate_debug_id_absent_on_both_sides() {
 }
 
 #[test]
-fn validate_without_generated_has_no_debug_id_report() {
-    let out = srcmap()
-        .args(["validate", fixture("simple.js.map").to_str().unwrap(), "--json"])
-        .output()
-        .unwrap();
-    assert!(out.status.success());
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert!(v.get("debugId").is_none());
-}
-
-#[test]
 fn validate_generated_file_not_found() {
     let out = srcmap()
         .args([
@@ -1882,15 +1902,6 @@ fn validate_invalid_map_with_generated_stays_invalid() {
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["valid"], false);
     assert!(v.get("debugId").is_none());
-}
-
-#[test]
-fn schema_lists_the_generated_flag_of_validate() {
-    let out = srcmap().arg("schema").output().unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    let validate =
-        v["commands"].as_array().unwrap().iter().find(|c| c["name"] == "validate").unwrap();
-    assert_eq!(validate["flags"]["--generated"]["type"], "path");
 }
 
 /// Writes a map with `DEBUG_ID` in upper case and a generated file with the

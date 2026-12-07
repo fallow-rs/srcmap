@@ -164,6 +164,15 @@ struct DecodeState<'n> {
 
 impl<'n> DecodeState<'n> {
     fn new(names: &'n [String], layout: Layout, num_sources: usize) -> Self {
+        Self::with_name_limit(names, layout, num_sources, crate::MAX_NAME_BYTES)
+    }
+
+    fn with_name_limit(
+        names: &'n [String],
+        layout: Layout,
+        num_sources: usize,
+        name_bytes_left: usize,
+    ) -> Self {
         Self {
             names,
             layout,
@@ -185,7 +194,7 @@ impl<'n> DecodeState<'n> {
             h_var_acc: 0,
             in_generated_ranges: false,
             scope_starts: Vec::new(),
-            name_bytes_left: crate::MAX_NAME_BYTES,
+            name_bytes_left,
         }
     }
 
@@ -811,7 +820,20 @@ pub fn decode_scopes<S: AsRef<str>, R: AsRef<str>>(
     names: &[String],
     num_sources: usize,
 ) -> Result<ScopeInfo, ScopesError> {
-    let mut state = DecodeState::new(names, Layout::Draft, num_sources);
+    decode_scopes_with_name_limit(scopes, ranges, names, num_sources, crate::MAX_NAME_BYTES)
+}
+
+/// Decode `scopes` and `ranges` using a caller-supplied `max_name_bytes` budget.
+///
+/// [`decode_scopes`] calls this helper with [`crate::MAX_NAME_BYTES`].
+pub fn decode_scopes_with_name_limit<S: AsRef<str>, R: AsRef<str>>(
+    scopes: &[Option<S>],
+    ranges: &[R],
+    names: &[String],
+    num_sources: usize,
+    max_name_bytes: usize,
+) -> Result<ScopeInfo, ScopesError> {
+    let mut state = DecodeState::with_name_limit(names, Layout::Draft, num_sources, max_name_bytes);
 
     for encoded in scopes.iter().take(num_sources) {
         state.start_source();

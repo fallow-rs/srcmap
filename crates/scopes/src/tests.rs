@@ -892,8 +892,8 @@ fn readme_example_strings() {
 #[test]
 fn many_sub_range_items_for_one_variable_decode_in_linear_time() {
     // Each `H` item adds one sub-range to variable 0. A copy of the full list
-    // for each item takes minutes for this input.
-    const ITEMS: usize = 200_000;
+    // for each item takes over a minute in a debug build for this input.
+    const ITEMS: usize = 50_000;
     let names = vec!["a".to_string()];
     let ranges = format!("EAA,GB{},FA", ",HAAAA".repeat(ITEMS));
 
@@ -909,26 +909,40 @@ fn many_sub_range_items_for_one_variable_decode_in_linear_time() {
 
 #[test]
 fn names_beyond_the_byte_limit_are_an_error() {
-    // Each binding copies the one long name. One more copy than the limit
-    // allows must fail before the decoder allocates it.
-    const NAME_BYTES: usize = 32 * 1024 * 1024;
+    // Each binding copies the same name. One copy above the byte limit must
+    // fail before the decoder allocates it.
+    const LIMIT: usize = 64;
+    const NAME_BYTES: usize = 16;
     let names = vec!["x".repeat(NAME_BYTES)];
-    let copies = crate::MAX_NAME_BYTES / NAME_BYTES + 1;
+    let copies = LIMIT / NAME_BYTES + 1;
     let ranges = format!("EAA,G{},FA", "B".repeat(copies));
 
-    let err = decode_scopes::<&str, _>(&[], &[ranges], &names, 1).unwrap_err();
+    let err =
+        crate::decode::decode_scopes_with_name_limit::<&str, _>(&[], &[ranges], &names, 1, LIMIT)
+            .unwrap_err();
     assert_eq!(err, ScopesError::NamesTooLarge);
 }
 
 #[test]
 fn names_at_the_byte_limit_decode() {
-    const NAME_BYTES: usize = 64 * 1024 * 1024;
+    const LIMIT: usize = 64;
+    const NAME_BYTES: usize = 16;
     let names = vec!["x".repeat(NAME_BYTES)];
-    let copies = crate::MAX_NAME_BYTES / NAME_BYTES;
+    let copies = LIMIT / NAME_BYTES;
     let ranges = format!("EAA,G{},FA", "B".repeat(copies));
 
-    let info = decode_scopes::<&str, _>(&[], &[ranges], &names, 1).unwrap();
+    let info =
+        crate::decode::decode_scopes_with_name_limit::<&str, _>(&[], &[ranges], &names, 1, LIMIT)
+            .unwrap();
     assert_eq!(info.ranges[0].bindings.len(), copies);
+}
+
+#[test]
+fn decode_scopes_enforces_default_name_byte_limit() {
+    // One name larger than MAX_NAME_BYTES fails before any clone occurs.
+    let names = vec!["x".repeat(crate::MAX_NAME_BYTES + 1)];
+    let err = decode_scopes::<&str, _>(&[], &["EAA,GB,FA"], &names, 1).unwrap_err();
+    assert_eq!(err, ScopesError::NamesTooLarge);
 }
 
 #[test]

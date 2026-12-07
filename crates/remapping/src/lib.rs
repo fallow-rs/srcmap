@@ -1716,6 +1716,7 @@ mod tests {
         assert_eq!(result.source(loc.source), "already-original.js");
         assert_eq!(loc.line, 0);
         assert_eq!(loc.column, 0);
+        assert!(loc.name.is_none());
     }
 
     #[test]
@@ -2028,18 +2029,6 @@ mod tests {
     }
 
     #[test]
-    fn remap_no_upstream_no_name() {
-        let outer = SourceMap::from_json(
-            r#"{"version":3,"sources":["a.js"],"sourcesContent":["var a;"],"names":[],"mappings":"AAAA"}"#,
-        )
-        .unwrap();
-
-        let result = remap(&outer, |_| None);
-        let loc = result.original_position_for(0, 0).unwrap();
-        assert!(loc.name.is_none());
-    }
-
-    #[test]
     fn remap_upstream_found_no_name() {
         // Neither outer nor upstream carries a name, so the result has none.
         let outer = SourceMap::from_json(
@@ -2184,6 +2173,7 @@ mod tests {
         assert_eq!(result.source(loc.source), "already-original.js");
         assert_eq!(loc.line, 0);
         assert_eq!(loc.column, 0);
+        assert!(loc.name.is_none());
     }
 
     #[test]
