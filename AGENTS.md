@@ -1,5 +1,13 @@
 # srcmap agent guide
 
+## Start here
+
+- `CONTRIBUTING.md` has the setup, the project structure and the hooks.
+- A change is complete when `corepack pnpm run check` and `corepack pnpm test`
+  pass. Run `corepack pnpm run build:test-artifacts` before the JavaScript
+  tests.
+- Use conventional commit prefixes.
+
 ## Write for the reader
 
 Write code comments, docs, commit messages, PR text, and changelog entries
@@ -45,4 +53,4 @@ subprocess test when a unit test in the owning crate covers the branch. Keep
 one representative CLI integration test per command contract, flag surface,
 or exit code. Before you add a test, search for an existing test that covers
 the behavior and extend it. Never lower coverage or disable lint, Clippy, or
-type checks.
+type checks to make a change pass. Fix the code, or ask the maintainer.
