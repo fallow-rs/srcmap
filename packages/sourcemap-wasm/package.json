@@ -18,6 +18,7 @@
     "type": "git",
     "url": "git+https://github.com/fallow-rs/srcmap.git"
   },
+  "funding": "https://github.com/sponsors/fallow-rs",
   "files": [
     "browser/",
     "coverage.d.ts",
