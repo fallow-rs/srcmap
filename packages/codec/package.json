@@ -43,7 +43,7 @@
     "detect-libc": "^2.1.2"
   },
   "devDependencies": {
-    "@napi-rs/cli": "^3.10.9"
+    "@napi-rs/cli": "^3.12.0"
   },
   "optionalDependencies": {
     "@srcmap/codec-darwin-arm64": "0.6.0",
